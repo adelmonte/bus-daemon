@@ -10,7 +10,7 @@ makedepends=('cargo')
 backup=('etc/bus-daemon/system.toml' 'etc/bus-daemon/session.toml')
 options=('!lto')
 source=("$pkgname-$pkgver.tar.gz")
-sha256sums=('SKIP')
+sha256sums=('efa30381c3428fac6250f3f0ffe6a3e83bf7a50746f6ca88f08bbc2cf410f810')
 
 prepare() {
   cd "$pkgname-$pkgver"
