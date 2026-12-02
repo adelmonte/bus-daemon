@@ -1,0 +1,30 @@
+[package]
+name = "bus-daemon"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+description = "A message bus that speaks the D-Bus protocol"
+
+[lib]
+name = "bus"
+path = "src/lib.rs"
+
+[[bin]]
+name = "bus-daemon"
+path = "src/bin/bus-daemon.rs"
+
+[[bin]]
+name = "bus"
+path = "src/bin/bus.rs"
+
+[dependencies]
+libc = "0.2"
+serde = { version = "1", features = ["derive"] }
+toml = { version = "1", default-features = false, features = ["parse", "serde"] }
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true
