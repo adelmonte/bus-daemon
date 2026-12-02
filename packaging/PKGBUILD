@@ -1,6 +1,6 @@
 # Maintainer: adelmonte
 pkgname=bus-daemon
-pkgver=0.1.0
+pkgver=0.1.1
 pkgrel=1
 pkgdesc="A message bus that speaks the D-Bus protocol"
 arch=('x86_64')
