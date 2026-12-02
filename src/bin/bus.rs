@@ -12,6 +12,9 @@ const USAGE: &str = "usage: bus list [--all]             who is on the bus
        bus watch [RULE...]          print messages as they pass
        bus call NAME PATH INTERFACE.METHOD [ARG...]
                                     call a method; ARG is text, or u:5, b:true
+       bus wait NAME [SECONDS]      return once NAME is on the bus (default:
+                                    give up after 60 seconds)
+       bus reload                   make the bus read its configuration again
        bus run COMMAND [ARG...]     start a session bus, run COMMAND on it,
                                     and stop the bus when COMMAND ends
   --system   use the system bus instead of this login's
@@ -116,6 +119,26 @@ fn call(c: &mut Client, args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+fn wait(c: &mut Client, args: &[String]) -> Result<(), String> {
+    let name = args.first().ok_or(USAGE)?;
+    let limit = Duration::from_secs(args.get(1).and_then(|s| s.parse().ok()).unwrap_or(60));
+    let started = std::time::Instant::now();
+    let rule = format!("type='signal',sender='{0}',interface='{0}',member='NameOwnerChanged',arg0='{name}'", client::BUS);
+    c.bus("AddMatch", &Body::new().str(&rule))?;
+    let has = c.bus("NameHasOwner", &Body::new().str(name))?;
+    if Args::new(&has.data, &has.header).u32()? == 1 {
+        return Ok(());
+    }
+    loop {
+        let left = limit.checked_sub(started.elapsed()).ok_or(format!("{name} didn't appear on the bus within {} s", limit.as_secs()))?;
+        let Some(m) = c.next(left).map_err(|e| e.to_string())? else { continue };
+        let arg = |i: usize| m.header.args.get(i).cloned().flatten().map(|a| a.1).unwrap_or_default();
+        if m.header.member.as_deref() == Some("NameOwnerChanged") && arg(0) == *name && !arg(2).is_empty() {
+            return Ok(());
+        }
+    }
+}
+
 /// What `dbus-run-session` did: a bus that lives as long as one command.
 fn run(command: &[String]) -> ! {
     let Some((program, args)) = command.split_first() else { fail(USAGE) };
@@ -163,7 +186,7 @@ fn main() {
                 println!("{USAGE}");
                 return;
             }
-            Some("list" | "watch" | "call" | "run") => break args.remove(0),
+            Some("list" | "watch" | "call" | "run" | "wait" | "reload") => break args.remove(0),
             _ => {
                 eprintln!("{USAGE}");
                 std::process::exit(2);
@@ -185,6 +208,8 @@ fn main() {
     let done = match command.as_str() {
         "list" => list(&mut c, all),
         "watch" => watch(&mut c, &args),
+        "wait" => wait(&mut c, &args),
+        "reload" => c.bus("ReloadConfig", &Body::new()).map(drop),
         _ => call(&mut c, &args),
     };
     if let Err(e) = done {

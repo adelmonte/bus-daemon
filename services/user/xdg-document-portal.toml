@@ -1,0 +1,2 @@
+description = "Desktop portal: documents"
+run = "/usr/lib/xdg-document-portal"

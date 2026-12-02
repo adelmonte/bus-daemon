@@ -1,0 +1,130 @@
+# bus-daemon: the system bus
+#
+# Every name a program may take on the system bus is listed here; anything
+# else is refused (and logged). For each name:
+#
+#   owner    the user whose programs may take the name
+#   service  the supervisor service to start when someone calls the name
+#            and nobody holds it yet (optional)
+#   callers  users and @groups who may call anything on it (optional)
+#   open     what everybody else may call, as "Interface.Method" or
+#            "Interface.*" (optional)
+#
+# With neither `callers` nor `open`, anyone may call anything, and the
+# program is trusted to check its callers itself. root and the owner may
+# always call everything. `callers = []` means root only.
+#
+# After editing: sudo svctrl reload bus-daemon
+
+[names."org.bluez"]
+owner = "root"
+
+[names."net.connman.iwd"]
+owner = "root"
+callers = ["@wheel", "@network"]
+
+[names."org.freedesktop.PolicyKit1"]
+owner = "polkitd"
+service = "polkitd"
+
+[names."org.freedesktop.UPower"]
+owner = "root"
+service = "upowerd"
+
+[names."org.freedesktop.thermald"]
+owner = "root"
+callers = []
+
+[names."org.freedesktop.intel_lpmd"]
+owner = "root"
+open = [
+  "org.freedesktop.intel_lpmd.LPM_SET_FOCUS_PID",
+  "org.freedesktop.intel_lpmd.LPM_FOCUS_HELPER_READY",
+]
+
+[names."org.scx.Loader"]
+owner = "root"
+service = "scx_loader"
+open = [
+  "org.freedesktop.DBus.Introspectable.*", "org.freedesktop.DBus.Peer.*",
+  "org.freedesktop.DBus.Properties.Get", "org.freedesktop.DBus.Properties.GetAll",
+  "org.scx.Loader.StartScheduler", "org.scx.Loader.StartSchedulerWithArgs",
+  "org.scx.Loader.SwitchScheduler", "org.scx.Loader.SwitchSchedulerWithArgs",
+  "org.scx.Loader.StopScheduler", "org.scx.Loader.RestartScheduler",
+  "org.scx.Loader.RestoreDefault", "org.scx.Loader.SchedulerModes",
+  "org.scx.Loader.SchedulerModeArgs",
+]
+
+[names."org.freedesktop.login1"]
+owner = "root"
+service = "elogind"
+open = [
+  "org.freedesktop.DBus.Introspectable.*", "org.freedesktop.DBus.Peer.*",
+  "org.freedesktop.DBus.Properties.Get", "org.freedesktop.DBus.Properties.GetAll",
+  "org.freedesktop.login1.Manager.Reload", "org.freedesktop.login1.Manager.GetSession",
+  "org.freedesktop.login1.Manager.GetSessionByPID",
+  "org.freedesktop.login1.Manager.GetUser", "org.freedesktop.login1.Manager.GetUserByPID",
+  "org.freedesktop.login1.Manager.GetSeat", "org.freedesktop.login1.Manager.ListSessions",
+  "org.freedesktop.login1.Manager.ListSessionsEx",
+  "org.freedesktop.login1.Manager.ListUsers", "org.freedesktop.login1.Manager.ListSeats",
+  "org.freedesktop.login1.Manager.ListInhibitors",
+  "org.freedesktop.login1.Manager.Inhibit", "org.freedesktop.login1.Manager.SetUserLinger",
+  "org.freedesktop.login1.Manager.ActivateSession",
+  "org.freedesktop.login1.Manager.ActivateSessionOnSeat",
+  "org.freedesktop.login1.Manager.LockSession",
+  "org.freedesktop.login1.Manager.UnlockSession",
+  "org.freedesktop.login1.Manager.LockSessions",
+  "org.freedesktop.login1.Manager.UnlockSessions",
+  "org.freedesktop.login1.Manager.KillSession", "org.freedesktop.login1.Manager.KillUser",
+  "org.freedesktop.login1.Manager.TerminateSession",
+  "org.freedesktop.login1.Manager.TerminateUser",
+  "org.freedesktop.login1.Manager.TerminateSeat",
+  "org.freedesktop.login1.Manager.PowerOff",
+  "org.freedesktop.login1.Manager.PowerOffWithFlags",
+  "org.freedesktop.login1.Manager.Reboot",
+  "org.freedesktop.login1.Manager.RebootWithFlags", "org.freedesktop.login1.Manager.Halt",
+  "org.freedesktop.login1.Manager.HaltWithFlags", "org.freedesktop.login1.Manager.Suspend",
+  "org.freedesktop.login1.Manager.SuspendWithFlags",
+  "org.freedesktop.login1.Manager.Hibernate",
+  "org.freedesktop.login1.Manager.HibernateWithFlags",
+  "org.freedesktop.login1.Manager.HybridSleep",
+  "org.freedesktop.login1.Manager.HybridSleepWithFlags",
+  "org.freedesktop.login1.Manager.SuspendThenHibernate",
+  "org.freedesktop.login1.Manager.SuspendThenHibernateWithFlags",
+  "org.freedesktop.login1.Manager.Sleep", "org.freedesktop.login1.Manager.CanPowerOff",
+  "org.freedesktop.login1.Manager.CanReboot", "org.freedesktop.login1.Manager.CanHalt",
+  "org.freedesktop.login1.Manager.CanSuspend",
+  "org.freedesktop.login1.Manager.CanHibernate",
+  "org.freedesktop.login1.Manager.CanHybridSleep",
+  "org.freedesktop.login1.Manager.CanSuspendThenHibernate",
+  "org.freedesktop.login1.Manager.CanSleep",
+  "org.freedesktop.login1.Manager.ScheduleShutdown",
+  "org.freedesktop.login1.Manager.CancelScheduledShutdown",
+  "org.freedesktop.login1.Manager.CanRebootParameter",
+  "org.freedesktop.login1.Manager.SetRebootParameter",
+  "org.freedesktop.login1.Manager.CanRebootToFirmwareSetup",
+  "org.freedesktop.login1.Manager.SetRebootToFirmwareSetup",
+  "org.freedesktop.login1.Manager.CanRebootToBootLoaderMenu",
+  "org.freedesktop.login1.Manager.SetRebootToBootLoaderMenu",
+  "org.freedesktop.login1.Manager.CanRebootToBootLoaderEntry",
+  "org.freedesktop.login1.Manager.SetRebootToBootLoaderEntry",
+  "org.freedesktop.login1.Manager.SetWallMessage",
+  "org.freedesktop.login1.Manager.AttachDevice",
+  "org.freedesktop.login1.Manager.FlushDevices",
+  "org.freedesktop.login1.Manager.ReleaseSession", "org.freedesktop.login1.Seat.Terminate",
+  "org.freedesktop.login1.Seat.ActivateSession", "org.freedesktop.login1.Seat.SwitchTo",
+  "org.freedesktop.login1.Seat.SwitchToPrevious",
+  "org.freedesktop.login1.Seat.SwitchToNext", "org.freedesktop.login1.Session.Terminate",
+  "org.freedesktop.login1.Session.Activate", "org.freedesktop.login1.Session.Lock",
+  "org.freedesktop.login1.Session.Unlock", "org.freedesktop.login1.Session.SetIdleHint",
+  "org.freedesktop.login1.Session.SetLockedHint", "org.freedesktop.login1.Session.Kill",
+  "org.freedesktop.login1.Session.TakeControl",
+  "org.freedesktop.login1.Session.ReleaseControl",
+  "org.freedesktop.login1.Session.SetType", "org.freedesktop.login1.Session.SetClass",
+  "org.freedesktop.login1.Session.TakeDevice",
+  "org.freedesktop.login1.Session.ReleaseDevice",
+  "org.freedesktop.login1.Session.PauseDeviceComplete",
+  "org.freedesktop.login1.Session.SetBrightness",
+  "org.freedesktop.login1.Session.SetDisplay", "org.freedesktop.login1.Session.SetTTY",
+  "org.freedesktop.login1.User.Terminate", "org.freedesktop.login1.User.Kill",
+]

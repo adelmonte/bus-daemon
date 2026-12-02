@@ -1,0 +1,32 @@
+# bus-daemon: the session bus (one per login)
+#
+# On your own session bus any of your programs may take any name, so
+# nothing has to be listed. Entries here do two things:
+#
+#   service  the supervisor user service to start when someone calls the
+#            name and nobody holds it yet
+#   blocked  true: nobody may take this name, so calls to it fail at once
+#
+# After editing: bus reload
+
+[names."org.freedesktop.portal.Desktop"]
+service = "xdg-desktop-portal"
+
+[names."org.freedesktop.portal.Documents"]
+service = "xdg-document-portal"
+
+[names."org.freedesktop.impl.portal.PermissionStore"]
+service = "xdg-permission-store"
+
+[names."org.freedesktop.impl.portal.desktop.plain"]
+service = "xdg-desktop-portal-plain"
+
+[names."org.freedesktop.impl.portal.desktop.tui"]
+service = "xdg-desktop-portal-tui"
+
+[names."ca.desrt.dconf"]
+service = "dconf-service"
+
+# "Show in folder" from browsers and the like; nothing should answer it.
+[names."org.freedesktop.FileManager1"]
+blocked = true

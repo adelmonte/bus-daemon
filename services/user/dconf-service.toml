@@ -1,0 +1,2 @@
+description = "Settings writer for GTK programs (dconf)"
+run = "/usr/lib/dconf-service"

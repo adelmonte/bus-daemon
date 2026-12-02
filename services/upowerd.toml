@@ -1,0 +1,3 @@
+description = "Battery and power device information (UPower)"
+run = "/usr/lib/upowerd"
+needs = ["dbus"]

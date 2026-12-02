@@ -1,0 +1,7 @@
+description = "System message bus"
+run = "/usr/bin/bus-daemon --system --ready-fd 4"
+ready = "fd:4"
+reload-signal = "HUP"
+provides = ["dbus"]
+needs = ["early"]
+after = ["syslog"]

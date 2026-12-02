@@ -1,0 +1,2 @@
+description = "Desktop portal: permission store"
+run = "/usr/lib/xdg-permission-store"
