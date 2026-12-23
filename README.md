@@ -47,11 +47,15 @@ also answering to `dbus`). A session bus lives as long as the login:
 commented. In short:
 
     [names."org.example.Thing"]
-    owner = "root"                # who may take the name (system bus)
+    owner = "root"                # who may take the name (system bus);
+                                  # ["root", "thing"] for either
     service = "thing"             # supervisor service to start on demand
     callers = ["@wheel"]          # who may call anything on it
     open = ["org.example.Thing.Read", "org.freedesktop.DBus.Properties.*"]
                                   # what everybody else may call
+    closed = ["org.example.Thing.Quit"]
+                                  # what everybody else may not, whatever
+                                  # `open` says
     blocked = true                # nobody may take it
 
 Names that aren't in that file are looked for in the `.toml` files of two

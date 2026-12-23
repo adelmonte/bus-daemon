@@ -9,13 +9,22 @@ use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
+/// One user, or several.
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+enum Users {
+    One(String),
+    Some(Vec<String>),
+}
+
 #[derive(Debug, Deserialize, Default)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 struct RawName {
-    owner: Option<String>,
+    owner: Option<Users>,
     service: Option<String>,
     callers: Option<Vec<String>>,
     open: Option<Vec<String>>,
+    closed: Option<Vec<String>>,
     #[serde(default)]
     blocked: bool,
 }
@@ -29,12 +38,14 @@ struct Raw {
 
 #[derive(Debug, Default)]
 struct Name {
-    owner: Option<u32>,
+    owners: Vec<u32>,
     service: Option<String>,
     /// Users and groups who may call anything on it.
     callers: Option<(Vec<u32>, Vec<u32>)>,
     /// What everybody else may call: `Interface.Method` or `Interface.*`.
     open: Option<Vec<String>>,
+    /// What everybody else may not call, whatever `open` says.
+    closed: Vec<String>,
     blocked: bool,
 }
 
@@ -152,7 +163,7 @@ impl Policy {
                     for (name, entry) in more.names {
                         here.insert(name.clone(), file.clone());
                         if !taken.contains(&name) {
-                            self.owners.extend(entry.owner);
+                            self.owners.extend(&entry.owners);
                             self.names.insert(name, entry);
                         }
                     }
@@ -175,10 +186,15 @@ impl Policy {
                 return Err(format!("\"{name}\" isn't a valid bus name"));
             }
             let mut entry = Name { service: r.service, blocked: r.blocked, ..Name::default() };
-            if let Some(user) = &r.owner {
-                entry.owner = lookup_user(user);
-                if entry.owner.is_none() {
-                    notes.push(format!("{name}: there is no user \"{user}\", so nobody can take this name"));
+            if let Some(users) = &r.owner {
+                let users = match users {
+                    Users::One(u) => std::slice::from_ref(u),
+                    Users::Some(l) => l,
+                };
+                entry.owners = users.iter().filter_map(|u| lookup_user(u)).collect();
+                for user in users.iter().filter(|u| lookup_user(u).is_none()) {
+                    let so = if entry.owners.is_empty() { ", so nobody can take this name" } else { "" };
+                    notes.push(format!("{name}: there is no user \"{user}\"{so}"));
                 }
             } else if system && !r.blocked {
                 return Err(format!("{name} needs an `owner`"));
@@ -196,18 +212,19 @@ impl Policy {
                 }
                 entry.callers = Some((uids, gids));
             }
-            if let Some(list) = &r.open {
-                for pattern in list {
+            for (key, list) in [("open", &r.open), ("closed", &r.closed)] {
+                for pattern in list.iter().flatten() {
                     let ok = pattern.rsplit_once('.').is_some_and(|(interface, member)| {
                         crate::wire::valid_interface(interface) && (member == "*" || crate::wire::valid_member(member))
                     });
                     if !ok {
-                        return Err(format!("{name}: open has \"{pattern}\"; write Interface.Method or Interface.*"));
+                        return Err(format!("{name}: {key} has \"{pattern}\"; write Interface.Method or Interface.*"));
                     }
                 }
-                entry.open = r.open;
             }
-            policy.owners.extend(entry.owner);
+            entry.open = r.open;
+            entry.closed = r.closed.unwrap_or_default();
+            policy.owners.extend(&entry.owners);
             policy.names.insert(name, entry);
         }
         Ok((policy, notes))
@@ -216,7 +233,7 @@ impl Policy {
     pub fn may_own(&self, uid: u32, name: &str) -> bool {
         match self.names.get(name) {
             Some(entry) if entry.blocked => false,
-            Some(entry) if self.system => entry.owner == Some(uid),
+            Some(entry) if self.system => entry.owners.contains(&uid),
             None if self.system => false,
             _ => true,
         }
@@ -239,7 +256,7 @@ impl Policy {
             return true;
         }
         let Some(entry) = self.names.get(name) else { return true };
-        if entry.owner == Some(caller.uid) || (entry.callers.is_none() && entry.open.is_none()) {
+        if entry.owners.contains(&caller.uid) {
             return true;
         }
         if let Some((uids, gids)) = &entry.callers {
@@ -247,10 +264,17 @@ impl Policy {
                 return true;
             }
         }
-        let (Some(interface), Some(member), Some(open)) = (interface, member, &entry.open) else { return false };
-        open.iter().any(|pattern| {
-            pattern.rsplit_once('.').is_some_and(|(i, m)| i == interface && (m == "*" || m == member))
-        })
+        let fits = |pattern: &String, unsaid: bool| {
+            pattern.rsplit_once('.').is_some_and(|(i, m)| interface.map_or(unsaid, |x| x == i) && (m == "*" || Some(m) == member))
+        };
+        // A call that doesn't say its interface may be to any of them.
+        if entry.closed.iter().any(|p| fits(p, true)) {
+            return false;
+        }
+        match &entry.open {
+            Some(open) => open.iter().any(|p| fits(p, false)),
+            None => entry.callers.is_none(),
+        }
     }
 
     /// May `caller` call a method on a connection of `target_uid` holding
@@ -329,6 +353,23 @@ blocked = true
         assert!(!p.may_call(&user, 1001, [].into_iter(), Some("a.b"), Some("C")));
         assert!(p.may_call(&user, 1000, [].into_iter(), Some("a.b"), Some("C")));
         assert!(p.may_call(&Caller { uid: 70, gids: &[] }, 1000, [].into_iter(), Some("a.b"), Some("C")));
+    }
+
+    #[test]
+    fn several_owners_and_closed_methods() {
+        let (p, notes) = Policy::parse(
+            "[names.\"org.x.Y\"]\nowner = [\"0\", \"70\", \"no-such-user-here\"]\ncallers = [\"@10\"]\nopen = [\"org.x.Y.*\"]\nclosed = [\"org.x.Y.Quit\"]\n[names.\"org.x.Z\"]\nowner = \"0\"\nclosed = [\"org.x.Z.Quit\", \"org.x.Secret.*\"]\n",
+            true,
+        )
+        .unwrap();
+        assert_eq!(notes.len(), 1);
+        assert!(p.may_own(0, "org.x.Y") && p.may_own(70, "org.x.Y") && !p.may_own(1000, "org.x.Y"));
+        let may = |uid: u32, gid: u32, name: &str, interface: Option<&str>, member: &str| p.may_call_name(&Caller { uid, gids: &[gid] }, name, interface, Some(member));
+        assert!(may(1000, 1000, "org.x.Y", Some("org.x.Y"), "Look") && !may(1000, 1000, "org.x.Y", Some("org.x.Y"), "Quit"));
+        assert!(may(1000, 10, "org.x.Y", Some("org.x.Y"), "Quit") && may(70, 70, "org.x.Y", Some("org.x.Y"), "Quit"));
+        assert!(may(1000, 1000, "org.x.Z", Some("org.x.Z"), "Look") && !may(1000, 1000, "org.x.Z", Some("org.x.Z"), "Quit"));
+        assert!(!may(1000, 1000, "org.x.Z", None, "Quit") && !may(1000, 1000, "org.x.Z", Some("org.x.Secret"), "Tell"));
+        assert!(may(0, 0, "org.x.Z", None, "Quit"));
     }
 
     #[test]
