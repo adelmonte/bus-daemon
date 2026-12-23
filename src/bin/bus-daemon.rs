@@ -38,7 +38,10 @@ const E_NO_REPLY: &str = "org.freedesktop.DBus.Error.NoReply";
 const USAGE: &str = "usage: bus-daemon --system | --session [options]
   --socket PATH    listen here instead of the usual place
   --config FILE    names and rules (default /etc/bus-daemon/system.toml
-                   or session.toml)
+                   or session.toml, with the folders system.d or session.d
+                   there and in /usr/share/bus-daemon)
+  --names DIR      with --config: take names that aren't in FILE from the
+                   files in DIR; given twice, the first goes before the next
   --ready-fd N     write a line to this descriptor once listening";
 
 macro_rules! log {
@@ -104,6 +107,7 @@ struct Bus {
     uid: u32,
     config: PathBuf,
     config_required: bool,
+    folders: Vec<PathBuf>,
     policy: Policy,
     supervisor: PathBuf,
     epoll: OwnedFd,
@@ -753,7 +757,7 @@ impl Bus {
     }
 
     fn reload(&mut self) -> Result<(), String> {
-        let (policy, notes) = Policy::load(&self.config, self.system, self.config_required)?;
+        let (policy, notes) = Policy::load(&self.config, &self.folders, self.system, self.config_required)?;
         notes.iter().for_each(|n| log!("{n}"));
         self.policy = policy;
         Ok(())
@@ -1073,6 +1077,7 @@ fn signals() -> std::io::Result<OwnedFd> {
 fn run() -> Result<(), String> {
     let mut system = None;
     let (mut socket, mut config, mut ready_fd) = (None, None, None);
+    let mut folders = Vec::new();
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
@@ -1080,6 +1085,7 @@ fn run() -> Result<(), String> {
             "--session" => system = Some(false),
             "--socket" => socket = args.next().map(PathBuf::from),
             "--config" => config = args.next().map(PathBuf::from),
+            "--names" => folders.extend(args.next().map(PathBuf::from)),
             "--ready-fd" => ready_fd = args.next().and_then(|n| n.parse::<RawFd>().ok()),
             "-h" | "--help" => {
                 println!("{USAGE}");
@@ -1099,8 +1105,12 @@ fn run() -> Result<(), String> {
     let runtime = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(format!("/run/user/{uid}")));
     let socket = socket.unwrap_or_else(|| if system { "/run/dbus/system_bus_socket".into() } else { runtime.join("bus") });
     let config_required = config.is_some();
-    let config = config.unwrap_or_else(|| format!("/etc/bus-daemon/{}.toml", if system { "system" } else { "session" }).into());
-    let (policy, notes) = match Policy::load(&config, system, config_required) {
+    let kind = if system { "system" } else { "session" };
+    let config = config.unwrap_or_else(|| {
+        folders = ["/etc", "/usr/share"].map(|d| format!("{d}/bus-daemon/{kind}.d").into()).into();
+        format!("/etc/bus-daemon/{kind}.toml").into()
+    });
+    let (policy, notes) = match Policy::load(&config, &folders, system, config_required) {
         Ok(loaded) => loaded,
         Err(e) => {
             log!("{e}");
@@ -1136,6 +1146,7 @@ fn run() -> Result<(), String> {
         uid,
         config,
         config_required,
+        folders,
         policy,
         supervisor: if system { "/run/supervisor.sock".into() } else { runtime.join("supervisor.sock") },
         epoll,
@@ -1149,7 +1160,7 @@ fn run() -> Result<(), String> {
         next_id: 0,
         serial: 0,
     };
-    log!("{} bus listening on {}", if system { "system" } else { "session" }, socket.display());
+    log!("{kind} bus listening on {}", socket.display());
     if let Some(fd) = ready_fd {
         let mut f = unsafe { std::fs::File::from_raw_fd(fd) };
         let _ = writeln!(f, "unix:path={}", socket.display());

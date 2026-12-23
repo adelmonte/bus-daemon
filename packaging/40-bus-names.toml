@@ -1,0 +1,7 @@
+description = "Telling the message bus about new names..."
+when = "after"
+run = ["/bin/sh", "-c", "[ ! -S /run/dbus/system_bus_socket ] || /usr/bin/bus --system reload"]
+
+[[trigger]]
+on = ["install", "upgrade", "remove"]
+paths = ["usr/share/bus-daemon/system.d/*.toml"]

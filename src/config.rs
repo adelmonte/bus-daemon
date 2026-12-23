@@ -3,7 +3,9 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::CString;
-use std::path::Path;
+use std::io::Read;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
@@ -74,15 +76,94 @@ fn lookup_group(name: &str) -> Option<u32> {
     (!found.is_null()).then_some(gr.gr_gid)
 }
 
+/// Refuses what somebody besides root and the bus's own user could change.
+fn trusted(meta: &std::fs::Metadata) -> Result<(), String> {
+    if meta.uid() != 0 && meta.uid() != unsafe { libc::geteuid() } {
+        return Err(format!("it belongs to user {}, not to root", meta.uid()));
+    }
+    if meta.mode() & 0o022 != 0 {
+        return Err("others than its owner can write to it".into());
+    }
+    Ok(())
+}
+
+/// The names a file's headings give, whatever else is wrong with it.
+fn headings(text: &str) -> impl Iterator<Item = String> + '_ {
+    text.lines().filter_map(|l| {
+        let name = l.trim_start().strip_prefix('[')?.trim_start().strip_prefix("names")?.trim_start().strip_prefix('.')?;
+        Some(name.split(']').next()?.trim().trim_matches(['"', '\'']).to_string())
+    })
+}
+
 impl Policy {
-    /// The policy, and things in the file worth a line in the log.
-    pub fn load(path: &Path, system: bool, required: bool) -> Result<(Policy, Vec<String>), String> {
+    /// The policy, and things in the files worth a line in the log. A name in
+    /// `path` is as it says there; other names come from the files in
+    /// `folders`, the first folder that has one before the next.
+    pub fn load(path: &Path, folders: &[PathBuf], system: bool, required: bool) -> Result<(Policy, Vec<String>), String> {
         let text = match std::fs::read_to_string(path) {
             Ok(t) => t,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound && !required => String::new(),
             Err(e) => return Err(format!("{}: {e}", path.display())),
         };
-        Policy::parse(&text, system).map_err(|e| format!("{}: {e}", path.display()))
+        let (mut policy, mut notes) = Policy::parse(&text, system).map_err(|e| format!("{}: {e}", path.display()))?;
+        let mut taken: HashSet<String> = policy.names.keys().cloned().collect();
+        for folder in folders {
+            policy.add(folder, &mut taken, &mut notes);
+        }
+        Ok((policy, notes))
+    }
+
+    /// Add the names in a folder's files that aren't `taken`. A file that can't
+    /// be used is left out whole, and what it names stays taken: a mistake in
+    /// the administrator's file mustn't bring back what a package says.
+    fn add(&mut self, folder: &Path, taken: &mut HashSet<String>, notes: &mut Vec<String>) {
+        let mut files: Vec<PathBuf> = match std::fs::metadata(folder).map_err(|e| (e.kind(), e.to_string())) {
+            Err((std::io::ErrorKind::NotFound, _)) => return,
+            Err((_, e)) => return notes.push(format!("{} is left out: {e}", folder.display())),
+            Ok(meta) => match trusted(&meta).and_then(|()| std::fs::read_dir(folder).map_err(|e| e.to_string())) {
+                Err(e) => return notes.push(format!("{} is left out: {e}", folder.display())),
+                Ok(entries) => entries.flatten().map(|e| e.path()).collect(),
+            },
+        };
+        files.retain(|f| f.extension().is_some_and(|e| e == "toml") && !f.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.')));
+        files.sort();
+        let mut here: HashMap<String, PathBuf> = HashMap::new();
+        let mut refused = Vec::new();
+        for file in files {
+            let mut text = String::new();
+            let added = (|| {
+                // Not to wait for a pipe's other end.
+                let mut f = std::fs::File::options().read(true).custom_flags(libc::O_NONBLOCK).open(&file).map_err(|e| e.to_string())?;
+                let meta = f.metadata().map_err(|e| e.to_string())?;
+                if !meta.is_file() {
+                    return Err("it isn't a file".into());
+                }
+                f.read_to_string(&mut text).map_err(|e| e.to_string())?;
+                trusted(&meta)?;
+                let (more, said) = Policy::parse(&text, self.system)?;
+                if let Some((name, first)) = more.names.keys().filter_map(|n| here.get_key_value(n)).min() {
+                    return Err(format!("{name} is in {} already", first.display()));
+                }
+                Ok((more, said))
+            })();
+            match added {
+                Ok((more, said)) => {
+                    notes.extend(said.iter().map(|n| format!("{}: {n}", file.display())));
+                    for (name, entry) in more.names {
+                        here.insert(name.clone(), file.clone());
+                        if !taken.contains(&name) {
+                            self.owners.extend(entry.owner);
+                            self.names.insert(name, entry);
+                        }
+                    }
+                }
+                Err(e) => {
+                    notes.push(format!("{} is left out: {}", file.display(), e.trim_end()));
+                    refused.extend(headings(&text));
+                }
+            }
+        }
+        taken.extend(here.into_keys().chain(refused));
     }
 
     pub fn parse(text: &str, system: bool) -> Result<(Policy, Vec<String>), String> {
@@ -266,5 +347,104 @@ blocked = true
         let (p, notes) = Policy::parse("[names.\"org.x.Y\"]\nowner = \"no-such-user-here\"\n", true).unwrap();
         assert_eq!(notes.len(), 1);
         assert!(!p.may_own(0, "org.x.Y"));
+    }
+
+    /// Files under a folder of their own, gone with it.
+    struct Files(PathBuf);
+
+    impl Files {
+        fn new(test: &str) -> Files {
+            let dir = std::env::temp_dir().join(format!("bus-daemon-config-{}-{test}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            Files(dir)
+        }
+
+        fn write(&self, file: &str, text: &str) {
+            use std::os::unix::fs::PermissionsExt;
+            let path = self.0.join(file);
+            for made in [path.parent().unwrap(), &path] {
+                if made == path {
+                    std::fs::write(&path, text).unwrap();
+                } else {
+                    std::fs::create_dir_all(made).unwrap();
+                }
+                std::fs::set_permissions(made, std::fs::Permissions::from_mode(if made == path { 0o644 } else { 0o755 })).unwrap();
+            }
+        }
+
+        fn load(&self) -> (Policy, Vec<String>) {
+            Policy::load(&self.0.join("system.toml"), &[self.0.join("admin"), self.0.join("packages")], true, false).unwrap()
+        }
+    }
+
+    impl Drop for Files {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn owned(name: &str, owner: u32) -> String {
+        format!("[names.\"{name}\"]\nowner = \"{owner}\"\n")
+    }
+
+    #[test]
+    fn without_folders_nothing_changes() {
+        let f = Files::new("none");
+        let shipped = include_str!("../config/system.toml");
+        for text in [SYSTEM, shipped] {
+            f.write("system.toml", text);
+            let (alone, with) = (Policy::parse(text, true).unwrap(), f.load());
+            let all = |(p, notes): &(Policy, Vec<String>)| {
+                let (names, owners): (BTreeMap<_, _>, std::collections::BTreeSet<_>) = (p.names.iter().map(|(n, e)| (n.clone(), format!("{e:?}"))).collect(), p.owners.iter().copied().collect());
+                (p.system, names, owners, notes.clone())
+            };
+            assert_eq!(all(&alone), all(&with));
+        }
+        std::fs::create_dir_all(f.0.join("packages")).unwrap();
+        std::fs::set_permissions(f.0.join("packages"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        assert_eq!(f.load().0.names.len(), Policy::parse(shipped, true).unwrap().0.names.len());
+    }
+
+    #[test]
+    fn the_first_word_on_a_name_holds() {
+        let f = Files::new("order");
+        f.write("system.toml", &format!("{}[names.\"org.x.Gone\"]\nblocked = true\n", owned("org.x.A", 1)));
+        f.write("admin/a.toml", &(owned("org.x.A", 2) + &owned("org.x.B", 2) + "callers = []\n"));
+        f.write("packages/a.toml", &(owned("org.x.A", 3) + &owned("org.x.B", 3) + "service = \"b\"\n" + &owned("org.x.C", 3) + &owned("org.x.Gone", 3)));
+        let (p, notes) = f.load();
+        assert!(notes.is_empty(), "{notes:?}");
+        assert!(p.may_own(1, "org.x.A") && !p.may_own(2, "org.x.A") && !p.may_own(3, "org.x.A"));
+        assert!(p.may_own(2, "org.x.B") && !p.may_own(3, "org.x.B") && p.service("org.x.B").is_none(), "taken whole, not mixed");
+        assert!(p.may_own(3, "org.x.C") && !p.may_own(3, "org.x.Gone"));
+        assert!(!p.owners.contains(&0) && p.owners.contains(&3));
+    }
+
+    #[test]
+    fn files_it_refuses() {
+        use std::os::unix::fs::PermissionsExt;
+        let f = Files::new("refused");
+        f.write("system.toml", &owned("org.x.Main", 1));
+        f.write("packages/a.toml", &owned("org.x.A", 3));
+        f.write("packages/b.toml", &(owned("org.x.A", 4) + &owned("org.x.B", 4)));
+        f.write("packages/c.toml", "[names.\"org.x.C\"]\nowner = \n");
+        f.write("packages/d.toml", &owned("org.x.D", 3));
+        std::fs::set_permissions(f.0.join("packages/d.toml"), PermissionsExt::from_mode(0o664)).unwrap();
+        f.write("packages/e.toml", &owned("org.x.E", 3));
+        f.write("packages/notes.txt", "not read");
+        // The administrator closes a name, with a mistake further on.
+        f.write("admin/z.toml", "[names.\"org.x.E\"]\nblocked = true\n[names.\"org.x.F\"]\nowenr = \"0\"\n");
+        let (p, notes) = f.load();
+        assert!(p.may_own(1, "org.x.Main") && p.may_own(3, "org.x.A") && !p.may_own(4, "org.x.A"));
+        for name in ["org.x.B", "org.x.C", "org.x.D", "org.x.E", "org.x.F"] {
+            assert!(!p.names.contains_key(name), "{name}");
+        }
+        let about: Vec<&str> = notes.iter().map(|n| n.split(" is left out").next().unwrap().rsplit('/').next().unwrap()).collect();
+        assert_eq!(about, ["z.toml", "b.toml", "c.toml", "d.toml"], "{notes:?}");
+
+        std::fs::set_permissions(f.0.join("packages"), PermissionsExt::from_mode(0o777)).unwrap();
+        let (p, notes) = f.load();
+        assert!(p.may_own(1, "org.x.Main") && !p.names.contains_key("org.x.A"));
+        assert!(notes[1].contains("packages is left out"), "{notes:?}");
     }
 }

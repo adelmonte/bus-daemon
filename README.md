@@ -54,6 +54,16 @@ commented. In short:
                                   # what everybody else may call
     blocked = true                # nobody may take it
 
+Names that aren't in that file are looked for in the `.toml` files of two
+folders, written the same way: `/etc/bus-daemon/system.d/`, for yourself,
+then `/usr/share/bus-daemon/system.d/`, where packages put the names their
+programs take (`session.d` for a session bus). An entry counts whole, from
+the first place that has the name, so what you write always wins, `blocked`
+too. A file is left out, with a line in the log, if it doesn't parse, names
+what another file in its folder already does, or can be changed by others
+than root; if it is one of yours, the names in it stay refused until it is
+mended. `bus --system reload` reads all of it again.
+
 A program asking for a system bus name that isn't listed is refused, with
 a line in the log saying which name and which program.
 

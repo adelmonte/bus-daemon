@@ -25,6 +25,10 @@ impl Drop for Daemon {
 }
 
 fn daemon(test: &str, kind: &str, config: &str) -> Daemon {
+    daemon_with(test, kind, config, &[])
+}
+
+fn daemon_with(test: &str, kind: &str, config: &str, more: &[&str]) -> Daemon {
     let dir = std::env::temp_dir().join(format!("bus-daemon-test-{}-{test}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
@@ -36,6 +40,7 @@ fn daemon(test: &str, kind: &str, config: &str) -> Daemon {
         .arg("--config")
         .arg(dir.join("config.toml"))
         .args(["--ready-fd", "1"])
+        .args(more.iter().flat_map(|folder| ["--names".into(), dir.join(folder)]))
         .env("XDG_RUNTIME_DIR", &dir)
         .stdout(Stdio::piped())
         .spawn()
@@ -294,4 +299,31 @@ fn system_bus_rules() {
     assert!(request(&mut c, "org.example.Roots", 0).unwrap_err().contains("AccessDenied"));
     assert!(request(&mut c, "org.example.Unlisted", 0).unwrap_err().contains("AccessDenied"));
     assert!(c.bus("UpdateActivationEnvironment", &Body::new()).is_err());
+}
+
+#[test]
+fn packages_bring_names() {
+    use std::os::unix::fs::PermissionsExt;
+    let me = unsafe { libc::geteuid() };
+    let entry = |name: &str| format!("[names.\"org.example.{name}\"]\nowner = \"{me}\"\n");
+    let d = daemon_with("packages", "--system", &format!("{}[names.\"org.example.Closed\"]\nblocked = true\n", entry("Mine")), &["system.d"]);
+    let mut c = Client::connect(&d.socket).unwrap();
+    assert_eq!(request(&mut c, "org.example.Mine", 0), Ok(1));
+    assert!(request(&mut c, "org.example.Brought", 0).unwrap_err().contains("AccessDenied"));
+
+    // Installed while the bus runs, then read on `bus reload`.
+    let file = d.dir.join("system.d/thing.toml");
+    std::fs::create_dir(d.dir.join("system.d")).unwrap();
+    std::fs::write(&file, entry("Brought") + &entry("Closed")).unwrap();
+    std::fs::set_permissions(d.dir.join("system.d"), PermissionsExt::from_mode(0o755)).unwrap();
+    std::fs::set_permissions(&file, PermissionsExt::from_mode(0o644)).unwrap();
+    c.bus("ReloadConfig", &Body::new()).unwrap();
+    assert_eq!(request(&mut c, "org.example.Brought", 0), Ok(1));
+    assert!(request(&mut c, "org.example.Closed", 0).unwrap_err().contains("AccessDenied"));
+
+    // A broken one takes nothing else down.
+    std::fs::write(d.dir.join("system.d/broken.toml"), "[names").unwrap();
+    std::fs::set_permissions(d.dir.join("system.d/broken.toml"), PermissionsExt::from_mode(0o644)).unwrap();
+    c.bus("ReloadConfig", &Body::new()).unwrap();
+    assert_eq!(request(&mut c, "org.example.Brought", 0), Ok(4), "still ours");
 }
